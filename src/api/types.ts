@@ -309,6 +309,20 @@ export type SmartSearchOptions = {
   limit?: number
 }
 
+/** Paging and result shape for `ai.runSql`. */
+export type RunSqlOptions = SmartSearchOptions & {
+  /**
+   * `false` returns the rows as the statement selected them. By default a row whose `__id`
+   * names a record comes back as that full record, with the selected columns under `__columns`.
+   */
+  expand?: boolean
+  /** `false` skips counting the statement's rows; `total` is then the rows returned so far. */
+  total?: boolean
+}
+
+/** Which query language `ai.getSchemaMarkdown` writes the schema for. */
+export type SchemaMarkdownDialect = 'searchQuery' | 'sql'
+
 /** The SQL statement Smart search generated for a natural-language prompt. */
 export type SmartSearchSqlResponse = {
   /** One read-only SQL statement over the project's schema. */

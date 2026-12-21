@@ -19,6 +19,8 @@ export {
   SemanticSearchParams,
   SemanticSearchResult,
   SimilarityFunction,
+  RunSqlOptions,
+  SchemaMarkdownDialect,
   SmartSearchOptions,
   SmartSearchSqlResponse,
   PropertyIndex,

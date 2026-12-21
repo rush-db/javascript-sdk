@@ -44,6 +44,8 @@ import type {
   EmbeddingIndexStats,
   RelationshipPattern,
   RelationshipPatternListResponse,
+  RunSqlOptions,
+  SchemaMarkdownDialect,
   SmartSearchOptions,
   SmartSearchSqlResponse,
   UpsertEmbeddingVectorsParams,
@@ -1783,7 +1785,12 @@ export class RestAPI {
      * @param transaction - Optional transaction for atomic operations
      */
     getSchemaMarkdown: async (
-      params?: { labels?: string[]; force?: boolean },
+      params?: {
+        labels?: string[]
+        force?: boolean
+        /** `sql` leads the schema with how to query it in SQL (for `ai.runSql`). Default `searchQuery`. */
+        dialect?: SchemaMarkdownDialect
+      },
       transaction?: Transaction | string
     ) => {
       const txId = pickTransactionId(transaction)
@@ -1948,13 +1955,19 @@ export class RestAPI {
      * @remarks **RushDB Cloud only.** In direct mode this throws `CloudOnlyError` without sending a request.
      *
      * @param sql - One read-only SELECT statement
-     * @param options - Which page of the statement's rows to return
+     * @param options - Which page of the statement's rows to return; `expand: false` for the
+     *   rows as selected, `total: false` to skip counting
      */
     runSql: async <S extends Schema = any>(
       sql: string,
-      options?: SmartSearchOptions
+      options?: RunSqlOptions
     ): Promise<DBRecordsArrayInstance<S>> => {
-      const page = { skip: options?.skip ?? 0, limit: options?.limit ?? 100 }
+      const page = {
+        skip: options?.skip ?? 0,
+        limit: options?.limit ?? 100,
+        ...(options?.expand !== undefined ? { expand: options.expand } : {}),
+        ...(options?.total !== undefined ? { total: options.total } : {})
+      }
       const path = `/records/sql-search`
       const payload = { method: 'POST', headers: {}, requestData: { sql, ...page } }
       const requestId = typeof this.logger === 'function' ? generateRandomId() : ''
@@ -1965,13 +1978,18 @@ export class RestAPI {
 
       const result = new DBRecordsArrayInstance<S>(
         (response.data ?? []).map((r) => new DBRecordInstance<S>(r, this)),
-        response.total ?? 0,
+        response.total ?? page.skip + (response.data?.length ?? 0),
         undefined,
         undefined,
         this
       )
       result.sql = sql
       result.sqlPage = page
+      // Texts the statement compares that no row holds, with the stored spelling.
+      const catalogWarnings = pickCatalogWarnings((response as { warnings?: unknown }).warnings)
+      if (catalogWarnings) {
+        result.catalogWarnings = catalogWarnings
+      }
       return result
     }
   }
