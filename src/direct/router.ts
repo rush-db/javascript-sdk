@@ -3,6 +3,16 @@ import type { MakeRequestConfig } from '../network/HttpClient.js'
 import { CLOUD_ONLY_FORMS, CLOUD_ONLY_METHODS } from './capabilities.js'
 import type { DirectEngine } from './engine.js'
 import { buildSchema, buildSchemaMarkdown } from './schema.js'
+import {
+  assertSqlEnabled,
+  countSqlStatement,
+  normalizeSqlStatement,
+  pagedSqlStatement,
+  SQL_COLUMNS_KEY,
+  SQL_ID_COLUMN,
+  sqlReadError,
+  validateSqlStatement
+} from './sql.js'
 import { CloudOnlyError, DirectModeError } from '../sdk/errors.js'
 
 /**
@@ -182,6 +192,29 @@ const searchRecords = async (engine: DirectEngine, search: Body) => {
   const total = result.total ?? 0
   const data = result.kind === 'rows' ? (result.rows ?? []) : toSdkRecords(result.records)
   return warnings ? { data, total, warnings } : { data, total }
+}
+
+/**
+ * Rows that each name a record by `__id` come back as those records, with the
+ * selected columns under `__columns`, as RushDB Cloud returns them; any other
+ * result stays as rows.
+ */
+const expandSqlRows = async (engine: DirectEngine, rows: Body[]): Promise<Body[]> => {
+  const ids = rows.map((row) => row[SQL_ID_COLUMN])
+  if (!ids.length || !ids.every((id) => typeof id === 'string')) {
+    return rows
+  }
+  const unique = [...new Set(ids as string[])]
+  const { data: records } = await searchRecords(engine, { where: { $id: { $in: unique } }, limit: unique.length })
+  const byId = new Map<string, Body>(records.map((record: Body) => [record.__id, record]))
+  if (unique.some((id) => !byId.has(id))) {
+    return rows
+  }
+  return rows.map((row, index) => {
+    const record = byId.get(ids[index]) as Body
+    const columns = Object.fromEntries(Object.entries(row).filter(([key]) => key !== SQL_ID_COLUMN))
+    return Object.keys(columns).length ? { ...record, [SQL_COLUMNS_KEY]: columns } : record
+  })
 }
 
 const vectorIndexes = async (engine: DirectEngine): Promise<Body[]> =>
@@ -1199,7 +1232,38 @@ const routes: Route[] = [
       ok(buildSchemaMarkdown(await buildSchema(engine, body.labels, toEmbeddingIndex)))
   },
   { method: 'POST', pattern: /^\/ai\/sql-search$/, handle: cloudOnly('ai.search') },
-  { method: 'POST', pattern: /^\/records\/sql-search$/, handle: cloudOnly('ai.runSql') },
+  {
+    method: 'POST',
+    pattern: /^\/records\/sql-search$/,
+    handle: async ({ body, engine, txId }) => {
+      notInTransaction(txId, 'ai.runSql')
+      const sql = normalizeSqlStatement(body.sql)
+      const invalid = validateSqlStatement(sql)
+      if (invalid.length) {
+        throw httpError(400, invalid.join('; '))
+      }
+      assertSqlEnabled(await engine.capabilities().catch(() => new Set<string>()))
+      const skip = Math.max(0, Number(body.skip ?? 0))
+      const limit = Math.max(1, Math.min(1000, Number(body.limit ?? 100)))
+      const statement = (text: string) =>
+        engine
+          .run({ kind: 'query', query: { kind: 'statement', language: 'sql', statement: text, parameters: null } })
+          .catch((error) => {
+            throw sqlReadError(error)
+          })
+      const { response, warnings } = await statement(pagedSqlStatement(sql, skip, limit))
+      const rows: Body[] = response.rows ?? []
+      let total: number | undefined
+      if (body.total !== false) {
+        total =
+          skip === 0 && rows.length < limit ?
+            rows.length
+          : Number((await statement(countSqlStatement(sql))).response.rows?.[0]?.total ?? 0)
+      }
+      const extra = { ...(total !== undefined ? { total } : {}), ...(warnings ? { warnings } : {}) }
+      return ok(body.expand === false ? rows : await expandSqlRows(engine, rows), extra)
+    }
+  },
   { method: 'POST', pattern: /^\/ai\/search$/, handle: vectorSearch },
   {
     method: 'GET',
