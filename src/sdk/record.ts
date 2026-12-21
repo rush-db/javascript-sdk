@@ -377,7 +377,7 @@ export class DBRecordsArrayInstance<S extends Schema = Schema, Q extends SearchQ
   /** For Smart search: a short title of the query. */
   name?: string
   /** For Smart search: the page of the statement's rows this result holds. */
-  sqlPage?: { skip: number; limit: number }
+  sqlPage?: { skip: number; limit: number; expand?: boolean; total?: boolean }
   /** For a vector search: how the engine ran it. */
   vectorSearch?: VectorSearchReport
   /** For a keyword or hybrid search: how the engine ran its keyword leg. */
@@ -435,8 +435,8 @@ export class DBRecordsArrayInstance<S extends Schema = Schema, Q extends SearchQ
    */
   async next(options?: { preserveData?: boolean }): Promise<DBRecordsArrayInstance<S, Q>> {
     if (this.sql) {
-      const { skip, limit } = this.sqlPage ?? { skip: 0, limit: 100 }
-      const nextPage = { skip: skip + limit, limit }
+      const { skip, limit, ...shape } = this.sqlPage ?? { skip: 0, limit: 100 }
+      const nextPage = { ...shape, skip: skip + limit, limit }
       const result = await resolveClient(boundClient(this)).ai.runSql<S>(this.sql, nextPage)
       if (options?.preserveData) {
         this.data = [...this.data, ...(result.data as Array<DBRecordInstance<S, Q>>)]
